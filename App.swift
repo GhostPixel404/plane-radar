@@ -56,8 +56,10 @@ struct RadarScreen: View {
     @State private var now = Date.now
     @State private var online = true
     @State private var lockedID: String?
-    @State private var dragStart: (yaw: Double, tilt: Double)?
-    @State private var pinchStart: Stage.Lens?
+    @AppStorage("flat") private var flat = false
+    @State private var moved = false
+    @State private var dragStart: Stage.Pose?
+    @State private var pinchStart: Stage.Pose?
 
     var body: some View {
         let target = selected(at: now)
@@ -83,10 +85,17 @@ struct RadarScreen: View {
                 .allowsHitTesting(false))
         }
         .simultaneousGesture(pinch)
-        .overlay(alignment: .topTrailing) { status }
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 14) {
+                status
+                viewButtons
+            }
+            .padding(.trailing, 16).padding(.top, 9)
+        }
         .background(LinearGradient(colors: [Color(red: 0.035, green: 0.045, blue: 0.085), night], startPoint: .top, endPoint: .center))
         .ignoresSafeArea()
         .onChange(of: range) { refresh(0.6) }
+        .onChange(of: flat, initial: true) { recenter() }
         .task { await poll() }
         .task(id: alerts) { await keepAlerting() }
         .alert("Notifications are off for Plane Radar", isPresented: $alertsBlocked) {
@@ -144,6 +153,12 @@ struct RadarScreen: View {
         stage.show(visible(at: ahead), target: selected(at: now)?.id, range: Double(range), at: ahead, duration: duration)
     }
 
+    private func recenter() {
+        stage.recenter(flat: flat)
+        moved = false
+        refresh(0.5)
+    }
+
     /// Locks onto a plane, or with nil goes back to following the nearest one.
     private func lock(_ id: String?) {
         lockedID = id
@@ -169,11 +184,10 @@ struct RadarScreen: View {
     private var orbit: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { drag in
-                let start = dragStart ?? (stage.yaw, stage.tilt)
+                let start = dragStart ?? stage.pose
                 dragStart = start
-                let grip = max(stage.lens.zoom, 1)  // turn slower up close
-                stage.yaw = start.yaw - drag.translation.width * 0.008 / grip
-                stage.tilt = start.tilt + drag.translation.height * 0.006 / grip
+                stage.drag(start, by: drag.translation)
+                moved = stage.isMoved
             }
             .onEnded { _ in dragStart = nil }
     }
@@ -181,11 +195,15 @@ struct RadarScreen: View {
     private var pinch: some Gesture {
         MagnifyGesture()
             .onChanged { pinch in
-                let start = pinchStart ?? stage.lens
+                let start = pinchStart ?? stage.pose
                 pinchStart = start
                 stage.magnify(start, by: pinch.magnification, at: pinch.startLocation)
+                moved = stage.isMoved
             }
-            .onEnded { _ in pinchStart = nil }
+            .onEnded { _ in
+                pinchStart = nil
+                refresh(0.3)  // plane sizes follow the zoom
+            }
     }
 
     // MARK: Panels
@@ -197,7 +215,23 @@ struct RadarScreen: View {
         }
         .font(.system(size: 11, weight: .medium)).monospacedDigit()
         .foregroundStyle(.white.opacity(0.7))
-        .padding(.trailing, 16).padding(.top, 9)
+    }
+
+    private var viewButtons: some View {
+        HStack(spacing: 6) {
+            if moved {
+                Button { recenter() } label: { chip(Image(systemName: "scope")) }
+                    .accessibilityLabel("Recenter").help("Recenter")
+            }
+            Button { flat.toggle() } label: { chip(Text(flat ? "3D" : "2D")) }
+                .accessibilityLabel(flat ? "Show the 3D globe" : "Show the flat map")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chip(_ label: some View) -> some View {
+        label.font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+            .frame(width: 34, height: 24).background(.white.opacity(0.12), in: Capsule()).contentShape(Capsule())
     }
 
     private func readout(_ plane: Plane?) -> some View {

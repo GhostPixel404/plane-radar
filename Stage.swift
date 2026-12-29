@@ -7,7 +7,7 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
 
 /// The 3D scene: a globe with you at the top. One unit along the ground is the radar's range; north is -z.
 @MainActor final class Stage {
-    typealias Lens = (zoom: Double, pan: SIMD2<Double>)
+    typealias Pose = (yaw: Double, tilt: Double, zoom: Double, pan: SIMD2<Double>)
     private struct Craft { let id: String; let holder, body, stem, trail: SCNNode }
 
     let view = SCNView()
@@ -16,11 +16,9 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
     private let animated: Bool
     private var crafts: [String: Craft] = [:]
     private var size = CGSize(width: 340, height: 420)
-    private(set) var lens: Lens = (1, home)
+    private(set) var pose: Pose = (0, 0.8, 1, home)
+    private var isFlat = false
     private lazy var models = [false: airliner(NSColor(srgbRed: 0.90, green: 0.94, blue: 1, alpha: 1)), true: airliner(accent)]
-
-    var yaw = 0.0 { didSet { yawNode.eulerAngles.y = yaw } }
-    var tilt = 0.80 { didSet { tilt = min(max(tilt, 0.6), 1.2); tiltNode.eulerAngles.x = -tilt } }
 
     init(animated: Bool) {
         self.animated = animated
@@ -40,7 +38,6 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
         scene.rootNode.addChildNode(yawNode)
         yawNode.addChildNode(tiltNode)
         tiltNode.addChildNode(eye)
-        tiltNode.eulerAngles.x = -tilt
         view.pointOfView = eye
 
         // The lamps hang off the camera, so planes stay well lit from every side.
@@ -57,26 +54,67 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
         buildGlobe(in: scene.rootNode)
     }
 
+    // MARK: Camera
+
     /// Keeps everything a 340 x 420 window shows in view, whatever the window's shape.
     func fit(_ size: CGSize) {
         self.size = size
-        eye.camera!.projectionDirection = isWide ? .vertical : .horizontal
-        eye.camera!.fieldOfView = 2 * atan(halfView / lens.zoom) * 180 / .pi
-        eye.position = SCNVector3(lens.pan.x, lens.pan.y, eyeDistance)
+        aim()
     }
 
+    /// Back to the starting view, in 3D or as a flat map seen from straight above.
+    func recenter(flat: Bool) {
+        isFlat = flat
+        yawNode.eulerAngles.y = pose.yaw.remainder(dividingBy: 2 * .pi)  // the short way round
+        pose = start
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = animated ? 0.5 : 0
+        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        aim()
+        SCNTransaction.commit()
+    }
+
+    var isMoved: Bool { pose != start }
+
+    /// Continues a drag that began at an earlier pose: turns the globe, or slides the flat map.
+    func drag(_ from: Pose, by move: CGSize) {
+        if isFlat {
+            pose.pan = limit(from.pan - SIMD2(move.width, -move.height) * unit / pose.zoom)
+        } else {
+            let grip = max(pose.zoom, 1)  // turn slower up close
+            pose.yaw = from.yaw - move.width * 0.008 / grip
+            pose.tilt = min(max(from.tilt + move.height * 0.006 / grip, 0.6), 1.2)
+        }
+        aim()
+    }
+
+    /// Continues a pinch that began at an earlier pose, keeping the spot under the pointer in place.
+    func magnify(_ from: Pose, by amount: Double, at point: CGPoint) {
+        pose.zoom = min(max(from.zoom * amount, 0.6), 6)
+        let spot = SIMD2(point.x - size.width / 2, size.height / 2 - point.y) * unit
+        pose.pan = limit(from.pan + spot * (1 / from.zoom - 1 / pose.zoom))
+        aim()
+    }
+
+    private var start: Pose { (0, isFlat ? .pi / 2 : 0.8, 1, home) }
     private var isWide: Bool { size.width * 420 > size.height * 340 }
     /// Half of what the camera sees at zoom 1, per unit of distance, along its fitted side.
     private var halfView: Double { isWide ? 0.378 : 0.306 }
+    /// Scene units per point on screen at zoom 1.
+    private var unit: Double { 2 * halfView * eyeDistance / (isWide ? size.height : size.width) }
 
-    /// Zooms on from an earlier lens, keeping the spot under the pointer in place.
-    func magnify(_ start: Lens, by amount: Double, at point: CGPoint) {
-        let zoom = min(max(start.zoom * amount, 0.6), 6)
-        let unit = 2 * halfView * eyeDistance / (isWide ? size.height : size.width)
-        let spot = SIMD2(point.x - size.width / 2, size.height / 2 - point.y) * unit
-        let roam = 1.4 * max(1 - 1 / zoom, 0)  // nothing at normal size, so zooming out always recentres
-        lens = (zoom, simd_clamp(start.pan + spot * (1 / start.zoom - 1 / zoom), home - roam, home + roam))
-        fit(size)
+    private func limit(_ pan: SIMD2<Double>) -> SIMD2<Double> {
+        // The globe cannot slide at normal size, so zooming out recentres it. The flat map always can.
+        let roam = isFlat ? 1 : 1.4 * max(1 - 1 / pose.zoom, 0)
+        return simd_clamp(pan, home - roam, home + roam)
+    }
+
+    private func aim() {
+        yawNode.eulerAngles.y = pose.yaw
+        tiltNode.eulerAngles.x = -pose.tilt
+        eye.camera!.projectionDirection = isWide ? .vertical : .horizontal
+        eye.camera!.fieldOfView = 2 * atan(halfView / pose.zoom) * 180 / .pi
+        eye.position = SCNVector3(pose.pan.x, pose.pan.y, eyeDistance)
     }
 
     // MARK: Live planes
@@ -86,14 +124,15 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
         /// Which way is up at a plane's position, and how high it is.
         func place(_ p: SIMD3<Double>) -> (up: SIMD3<Float>, height: Double) {
             let away = hypot(p.x, p.y), angle = away / range / globeRadius, side = away > 0 ? sin(angle) / away : 0
-            return (SIMD3(Float(p.x * side), Float(cos(angle)), Float(-p.y * side)), max(p.z, 0) / 40_000 * 0.5 + 0.03)
+            return (SIMD3(Float(p.x * side), Float(cos(angle)), Float(-p.y * side)), isFlat ? 0.03 : max(p.z, 0) / 40_000 * 0.5 + 0.03)
         }
         func point(_ p: SIMD3<Double>) -> SIMD3<Float> {
             let (up, height) = place(p)
             return up * Float(globeRadius + height) - [0, Float(globeRadius), 0]
         }
         var gone = crafts
-        let size: Float = planes.count > 15 ? 0.115 : 0.15
+        // Planes grow slower than the map does, so zooming in pulls a crowd apart.
+        let size = Float((planes.count > 15 ? 0.115 : 0.15) / pow(max(pose.zoom, 1), 0.7))
         for plane in planes {
             // Becoming the target is a new key, so the change of colour cross-fades by itself.
             let isTarget = plane.id == target, key = "\(plane.id) \(isTarget)", isNew = crafts[key] == nil
