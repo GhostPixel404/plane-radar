@@ -1,0 +1,213 @@
+import SceneKit
+import SwiftUI
+
+private let night = Color(red: 0.016, green: 0.020, blue: 0.036)
+
+@main struct PlaneRadarApp: App {
+    var body: some Scene {
+        Window("Plane Radar", id: "radar") {
+            RadarScreen().frame(minWidth: 300, maxWidth: .infinity, minHeight: 370, maxHeight: .infinity)
+                .preferredColorScheme(.dark)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 340, height: 420)
+    }
+}
+
+struct StageView: NSViewRepresentable {
+    let stage: Stage
+    func makeNSView(context: Context) -> SCNView { stage.view }
+    func updateNSView(_ view: SCNView, context: Context) {}
+}
+
+struct RadarScreen: View {
+    // London Heathrow. The README shows how to set your own place.
+    @AppStorage("lat") private var lat = 51.47
+    @AppStorage("lon") private var lon = -0.45
+    @AppStorage("range") private var range = 25
+    @State private var stage = Stage(animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    @State private var planes: [Plane] = []
+    @State private var now = Date.now
+    @State private var online = true
+    @State private var lockedID: String?
+    @State private var dragStart: (yaw: Double, tilt: Double)?
+
+    var body: some View {
+        let target = selected(at: now)
+        ZStack(alignment: .bottom) {
+            StageView(stage: stage)
+                .overlay {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { point in
+                            let hit = stage.pick(point)
+                            lock(hit == lockedID ? nil : hit)  // clicking the locked plane again lets go
+                        }
+                        .gesture(orbit)
+                }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { stage.fit($0) }
+                .accessibilityLabel("Radar showing \(visible(at: now).count) planes")
+            VStack(spacing: 14) {
+                readout(target)
+                controls
+            }
+            .frame(maxWidth: 420).frame(maxWidth: .infinity)
+            .padding(.horizontal, 18).padding(.bottom, 16).padding(.top, 34)
+            .background(LinearGradient(colors: [night.opacity(0), night.opacity(0.92), night], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false))
+        }
+        .overlay(alignment: .topTrailing) { status }
+        .background(LinearGradient(colors: [Color(red: 0.035, green: 0.045, blue: 0.085), night], startPoint: .top, endPoint: .center))
+        .ignoresSafeArea()
+        .onChange(of: range) { refresh(0.6) }
+        .task { await poll() }
+        .task {
+            while !Task.isCancelled {
+                refresh(1.1)  // slightly longer than the wait, so the glide never stalls
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    // MARK: Data
+
+    private func poll() async {
+        while !Task.isCancelled {
+            do {
+                let url = URL(string: "https://opendata.adsb.fi/api/v3/lat/\(lat)/lon/\(lon)/dist/100")!
+                let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                planes = try decodePlanes(data, now: .now, known: planes)
+                online = true
+                stage.ping()
+            } catch {
+                online = false
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    private func refresh(_ duration: Double) {
+        now = .now
+        let ahead = now.addingTimeInterval(duration)
+        stage.show(visible(at: ahead), target: selected(at: now)?.id, range: Double(range), at: ahead, duration: duration)
+    }
+
+    /// Locks onto a plane, or with nil goes back to following the nearest one.
+    private func lock(_ id: String?) {
+        lockedID = id
+        refresh(0.3)
+    }
+
+    /// Planes in range with a fresh fix, nearest first.
+    private func visible(at time: Date) -> [Plane] {
+        planes.filter { time.timeIntervalSince($0.fixTime) < 60 && distance($0, time) <= Double(range) }
+            .sorted { distance($0, time) < distance($1, time) }
+    }
+
+    private func distance(_ plane: Plane, _ time: Date) -> Double {
+        let p = plane.position(at: time)
+        return hypot(p.x, p.y)
+    }
+
+    private func selected(at time: Date) -> Plane? {
+        let planes = visible(at: time)
+        return planes.first { $0.id == lockedID } ?? planes.first
+    }
+
+    private var orbit: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { drag in
+                let start = dragStart ?? (stage.yaw, stage.tilt)
+                dragStart = start
+                stage.yaw = start.yaw - drag.translation.width * 0.008
+                stage.tilt = start.tilt + drag.translation.height * 0.006
+            }
+            .onEnded { _ in dragStart = nil }
+    }
+
+    // MARK: Panels
+
+    private var status: some View {
+        HStack(spacing: 6) {
+            Circle().fill(online ? .green : Color(nsColor: accent)).frame(width: 5, height: 5)
+            Text(online ? "\(visible(at: now).count) in range" : "No signal, retrying")
+        }
+        .font(.system(size: 11, weight: .medium)).monospacedDigit()
+        .foregroundStyle(.white.opacity(0.7))
+        .padding(.trailing, 16).padding(.top, 9)
+    }
+
+    private func readout(_ plane: Plane?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(plane?.callsign ?? "Clear sky").font(.system(size: 24, weight: .semibold)).tracking(-0.4)
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.7)
+                Text(plane?.type ?? "").font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                if plane != nil, plane?.id == lockedID {
+                    Button { lock(nil) } label: {
+                        Label("Unlock", systemImage: "xmark")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(nsColor: accent))
+                            .padding(.horizontal, 10).frame(height: 24)
+                            .background(Color(nsColor: accent).opacity(0.16), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Go back to the nearest plane (Esc)")
+                } else if plane != nil {
+                    Text("Nearest").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .frame(height: 28)
+            HStack(spacing: 0) {
+                let climb = plane?.climb ?? 0
+                stat("Altitude", plane?.altitude.map { Int($0).formatted() }, climb > 300 ? "ft ↑" : climb < -300 ? "ft ↓" : "ft")
+                Spacer()
+                stat("Speed", plane.map { "\(Int($0.speed))" }, "kt")
+                Spacer()
+                stat("Distance", plane.map { String(format: "%.1f", distance($0, now) * 1.852) }, "km")
+                Spacer()
+                stat("Heading", plane.map { "\(Int($0.track))°" }, "")
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func stat(_ label: String, _ value: String?, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value ?? "–").font(.system(size: 14, weight: .semibold)).monospacedDigit().foregroundStyle(.white)
+                Text(value == nil ? "" : unit).font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
+            }
+            .fixedSize()
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                ForEach([10, 25, 50, 100], id: \.self) { miles in
+                    Button { range = miles } label: {
+                        Text("\(miles)").frame(width: 40, height: 22)
+                            .background(range == miles ? .white : .clear, in: Capsule())
+                            .foregroundStyle(range == miles ? .black : .white.opacity(0.65))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Range \(miles) nautical miles")
+                    .accessibilityAddTraits(range == miles ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(.white.opacity(0.09), in: Capsule())
+            Text("nm").foregroundStyle(.white.opacity(0.55))
+            Spacer()
+            Link("adsb.fi", destination: URL(string: "https://adsb.fi")!).foregroundStyle(.white.opacity(0.55))
+        }
+        .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+    }
+}
