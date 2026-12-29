@@ -19,6 +19,18 @@ import Foundation
 
         let second = try decodePlanes(json, now: now, known: first)
         assert(second[0].trail == [[first[0].x, first[0].y, 8000]])
+        var watch = NearbyWatch()
+        let minute = 60.0
+        assert(watch.arrivals(in: first, at: now).map(\.id) == ["c", "a"])  // nearest first, 10 nm counts as near
+        assert(watch.arrivals(in: first, at: now + 29 * minute).isEmpty)  // still here
+        assert(watch.arrivals(in: first, at: now + 58 * minute).isEmpty)  // staying counts from the last sighting
+        assert(watch.arrivals(in: first, at: now + 88 * minute).count == 2)  // back after half an hour away
+        let far = try decodePlanes(Data(#"{"ac":[{"hex":"e","dst":10.1,"dir":0}]}"#.utf8), now: now, known: [])
+        assert(watch.arrivals(in: far, at: now).isEmpty)
+
+        assert(announcement(for: []) == nil)
+        assert(announcement(for: [first[0]])! == ("UAE1 is nearby", "A388, \(8000.formatted()) ft, 18.5 km away"))
+        assert(announcement(for: first)! == ("2 planes nearby", "UAE1, A6-X"))
         print("checks ok")
     }
 }

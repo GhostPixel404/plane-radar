@@ -2,9 +2,12 @@
 
 let accent = NSColor(srgbRed: 1.0, green: 0.48, blue: 0.27, alpha: 1)
 private let globeRadius = 2.4
+private let eyeDistance = 4.5
+private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room for the text
 
 /// The 3D scene: a globe with you at the top. One unit along the ground is the radar's range; north is -z.
 @MainActor final class Stage {
+    typealias Lens = (zoom: Double, pan: SIMD2<Double>)
     private struct Craft { let id: String; let holder, body, stem, trail: SCNNode }
 
     let view = SCNView()
@@ -12,6 +15,8 @@ private let globeRadius = 2.4
     private let ground = SCNMaterial()
     private let animated: Bool
     private var crafts: [String: Craft] = [:]
+    private var size = CGSize(width: 340, height: 420)
+    private(set) var lens: Lens = (1, home)
     private lazy var models = [false: airliner(NSColor(srgbRed: 0.90, green: 0.94, blue: 1, alpha: 1)), true: airliner(accent)]
 
     var yaw = 0.0 { didSet { yawNode.eulerAngles.y = yaw } }
@@ -26,13 +31,12 @@ private let globeRadius = 2.4
         view.preferredFramesPerSecond = 30
 
         eye.camera = SCNCamera()
-        fit(CGSize(width: 340, height: 420))
+        fit(size)
         eye.camera!.wantsHDR = true
         eye.camera!.wantsExposureAdaptation = false
         eye.camera!.bloomIntensity = 0.5
         eye.camera!.bloomThreshold = 0.8
         eye.camera!.bloomBlurRadius = 8
-        eye.position = SCNVector3(0, -0.36, 4.5)  // leaves room below for the text
         scene.rootNode.addChildNode(yawNode)
         yawNode.addChildNode(tiltNode)
         tiltNode.addChildNode(eye)
@@ -55,9 +59,24 @@ private let globeRadius = 2.4
 
     /// Keeps everything a 340 x 420 window shows in view, whatever the window's shape.
     func fit(_ size: CGSize) {
-        let isWide = size.width * 420 > size.height * 340
+        self.size = size
         eye.camera!.projectionDirection = isWide ? .vertical : .horizontal
-        eye.camera!.fieldOfView = isWide ? 41.4 : 34
+        eye.camera!.fieldOfView = 2 * atan(halfView / lens.zoom) * 180 / .pi
+        eye.position = SCNVector3(lens.pan.x, lens.pan.y, eyeDistance)
+    }
+
+    private var isWide: Bool { size.width * 420 > size.height * 340 }
+    /// Half of what the camera sees at zoom 1, per unit of distance, along its fitted side.
+    private var halfView: Double { isWide ? 0.378 : 0.306 }
+
+    /// Zooms on from an earlier lens, keeping the spot under the pointer in place.
+    func magnify(_ start: Lens, by amount: Double, at point: CGPoint) {
+        let zoom = min(max(start.zoom * amount, 0.6), 6)
+        let unit = 2 * halfView * eyeDistance / (isWide ? size.height : size.width)
+        let spot = SIMD2(point.x - size.width / 2, size.height / 2 - point.y) * unit
+        let roam = 1.4 * max(1 - 1 / zoom, 0)  // nothing at normal size, so zooming out always recentres
+        lens = (zoom, simd_clamp(start.pan + spot * (1 / start.zoom - 1 / zoom), home - roam, home + roam))
+        fit(size)
     }
 
     // MARK: Live planes

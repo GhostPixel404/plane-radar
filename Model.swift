@@ -56,3 +56,25 @@ func decodePlanes(_ data: Data, now: Date, known: [Plane]) throws -> [Plane] {
         return plane
     }
 }
+
+/// Decides which planes to announce: each one once, until it has been gone for half an hour.
+struct NearbyWatch {
+    static let radius = 10.0  // nautical miles
+    private var lastSeen: [String: Date] = [:]
+
+    mutating func arrivals(in planes: [Plane], at time: Date) -> [Plane] {
+        lastSeen = lastSeen.filter { time.timeIntervalSince($0.value) < 30 * 60 }
+        let near = planes.filter { hypot($0.x, $0.y) <= Self.radius }.sorted { hypot($0.x, $0.y) < hypot($1.x, $1.y) }
+        let new = near.filter { lastSeen[$0.id] == nil }
+        for plane in near { lastSeen[plane.id] = time }
+        return new
+    }
+}
+
+/// One message for everything that just arrived, so a busy sky does not flood you.
+func announcement(for planes: [Plane]) -> (title: String, body: String)? {
+    guard let plane = planes.first else { return nil }
+    if planes.count > 1 { return ("\(planes.count) planes nearby", planes.map(\.callsign).joined(separator: ", ")) }
+    let height = plane.altitude.map { "\(Int($0).formatted()) ft" } ?? "height unknown"
+    return ("\(plane.callsign) is nearby", "\(plane.type), \(height), \(String(format: "%.1f", hypot(plane.x, plane.y) * 1.852)) km away")
+}

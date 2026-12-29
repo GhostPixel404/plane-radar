@@ -6,8 +6,9 @@ A small Mac app that shows live planes around you on a 3D globe.
 
 - Each plane floats at its real height (scaled) and points the way it is flying.
 - Click a plane to lock onto it. Press Esc or Unlock to follow the nearest one again.
-- Drag to turn and tilt the globe. Pick a range of 10 to 100 nautical miles.
+- Drag to turn and tilt the globe. Pinch on the trackpad to zoom. Pick a range of 10 to 100 nautical miles.
 - New positions arrive every 5 seconds, and planes glide in between.
+- Press the bell to get a Mac notification when a plane comes within 10 nautical miles. The app has to be open.
 
 ## Build
 

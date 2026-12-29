@@ -1,5 +1,6 @@
 import SceneKit
 import SwiftUI
+import UserNotifications
 
 private let night = Color(red: 0.016, green: 0.020, blue: 0.036)
 
@@ -21,17 +22,42 @@ struct StageView: NSViewRepresentable {
     func updateNSView(_ view: SCNView, context: Context) {}
 }
 
+final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = Notifier()
+
+    func askPermission() async -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return (try? await UNUserNotificationCenter.current().requestAuthorization(options: .alert)) ?? false
+    }
+
+    func post(_ message: (title: String, body: String)) {
+        let content = UNMutableNotificationContent()
+        content.title = message.title
+        content.body = message.body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    // Without this, macOS hides the banner while the radar is the front app.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+}
+
 struct RadarScreen: View {
     // London Heathrow. The README shows how to set your own place.
     @AppStorage("lat") private var lat = 51.47
     @AppStorage("lon") private var lon = -0.45
     @AppStorage("range") private var range = 25
+    @AppStorage("alerts") private var alerts = false
+    @State private var watch = NearbyWatch()
+    @State private var alertsBlocked = false
     @State private var stage = Stage(animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     @State private var planes: [Plane] = []
     @State private var now = Date.now
     @State private var online = true
     @State private var lockedID: String?
     @State private var dragStart: (yaw: Double, tilt: Double)?
+    @State private var pinchStart: Stage.Lens?
 
     var body: some View {
         let target = selected(at: now)
@@ -56,11 +82,19 @@ struct RadarScreen: View {
             .background(LinearGradient(colors: [night.opacity(0), night.opacity(0.92), night], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false))
         }
+        .simultaneousGesture(pinch)
         .overlay(alignment: .topTrailing) { status }
         .background(LinearGradient(colors: [Color(red: 0.035, green: 0.045, blue: 0.085), night], startPoint: .top, endPoint: .center))
         .ignoresSafeArea()
         .onChange(of: range) { refresh(0.6) }
         .task { await poll() }
+        .task(id: alerts) { await keepAlerting() }
+        .alert("Notifications are off for Plane Radar", isPresented: $alertsBlocked) {
+            Button("Open Settings") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Allow them in System Settings, then press the bell again.")
+        }
         .task {
             while !Task.isCancelled {
                 refresh(1.1)  // slightly longer than the wait, so the glide never stalls
@@ -81,11 +115,27 @@ struct RadarScreen: View {
                 planes = try decodePlanes(data, now: .now, known: planes)
                 online = true
                 stage.ping()
+                if alerts, let message = announcement(for: watch.arrivals(in: planes, at: .now)) { Notifier.shared.post(message) }
             } catch {
                 online = false
             }
             try? await Task.sleep(for: .seconds(5))
         }
+    }
+
+    /// Runs for as long as the bell is on.
+    private func keepAlerting() async {
+        guard alerts else { return }
+        guard await Notifier.shared.askPermission() else {
+            alerts = false
+            alertsBlocked = true
+            return
+        }
+        watch = NearbyWatch()
+        // Otherwise macOS slows the app down, and the alerts with it, once the window is covered.
+        let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching for nearby planes")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
     }
 
     private func refresh(_ duration: Double) {
@@ -121,10 +171,21 @@ struct RadarScreen: View {
             .onChanged { drag in
                 let start = dragStart ?? (stage.yaw, stage.tilt)
                 dragStart = start
-                stage.yaw = start.yaw - drag.translation.width * 0.008
-                stage.tilt = start.tilt + drag.translation.height * 0.006
+                let grip = max(stage.lens.zoom, 1)  // turn slower up close
+                stage.yaw = start.yaw - drag.translation.width * 0.008 / grip
+                stage.tilt = start.tilt + drag.translation.height * 0.006 / grip
             }
             .onEnded { _ in dragStart = nil }
+    }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { pinch in
+                let start = pinchStart ?? stage.lens
+                pinchStart = start
+                stage.magnify(start, by: pinch.magnification, at: pinch.startLocation)
+            }
+            .onEnded { _ in pinchStart = nil }
     }
 
     // MARK: Panels
@@ -188,7 +249,7 @@ struct RadarScreen: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             HStack(spacing: 0) {
                 ForEach([10, 25, 50, 100], id: \.self) { miles in
                     Button { range = miles } label: {
@@ -205,7 +266,16 @@ struct RadarScreen: View {
             .padding(2)
             .background(.white.opacity(0.09), in: Capsule())
             Text("nm").foregroundStyle(.white.opacity(0.55))
-            Spacer()
+            Spacer(minLength: 0)
+            Button { alerts.toggle() } label: {
+                Image(systemName: alerts ? "bell.fill" : "bell.slash").frame(width: 20, height: 22)
+                    .foregroundStyle(alerts ? Color(nsColor: accent) : .white.opacity(0.65))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Alerts for nearby planes")
+            .accessibilityAddTraits(alerts ? .isSelected : [])
+            .help(alerts ? "Alerts are on for planes within 10 nm" : "Alert me when a plane comes within 10 nm")
             Link("adsb.fi", destination: URL(string: "https://adsb.fi")!).foregroundStyle(.white.opacity(0.55))
         }
         .font(.system(size: 11, weight: .semibold)).monospacedDigit()
