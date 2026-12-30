@@ -8,6 +8,7 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
 /// The 3D scene: a globe with you at the top. One unit along the ground is the radar's range; north is -z.
 @MainActor final class Stage {
     typealias Pose = (yaw: Double, tilt: Double, zoom: Double, pan: SIMD2<Double>)
+    private struct Look: Hashable { let isHelicopter, isMilitary, isTarget: Bool }
     private struct Craft { let id: String; let holder, body, stem, trail: SCNNode }
 
     let view = SCNView()
@@ -18,7 +19,7 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
     private var size = CGSize(width: 340, height: 420)
     private(set) var pose: Pose = (0, 0.8, 1, home)
     private var isFlat = false
-    private lazy var models = [false: airliner(NSColor(srgbRed: 0.90, green: 0.94, blue: 1, alpha: 1)), true: airliner(accent)]
+    private var models: [Look: SCNNode] = [:]
 
     init(animated: Bool) {
         self.animated = animated
@@ -134,9 +135,10 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
         // Planes grow slower than the map does, so zooming in pulls a crowd apart.
         let size = Float((planes.count > 15 ? 0.115 : 0.15) / pow(max(pose.zoom, 1), 0.7))
         for plane in planes {
-            // Becoming the target is a new key, so the change of colour cross-fades by itself.
-            let isTarget = plane.id == target, key = "\(plane.id) \(isTarget)", isNew = crafts[key] == nil
-            let craft = crafts[key] ?? makeCraft(plane.id, isTarget)
+            // A new look, such as becoming the target, is a new key, so the change cross-fades by itself.
+            let isTarget = plane.id == target, look = Look(isHelicopter: plane.isHelicopter, isMilitary: plane.isMilitary, isTarget: isTarget)
+            let key = "\(plane.id) \(look)", isNew = crafts[key] == nil
+            let craft = crafts[key] ?? makeCraft(plane.id, look)
             crafts[key] = craft
             gone[key] = nil
 
@@ -183,8 +185,10 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
         }, forKey: "ping")
     }
 
-    private func makeCraft(_ id: String, _ isTarget: Bool) -> Craft {
-        let craft = Craft(id: id, holder: SCNNode(), body: models[isTarget]!.clone(),
+    private func makeCraft(_ id: String, _ look: Look) -> Craft {
+        let isTarget = look.isTarget, shared = models[look] ?? model(look)
+        models[look] = shared
+        let craft = Craft(id: id, holder: SCNNode(), body: shared.clone(),
                           stem: SCNNode(geometry: SCNCylinder(radius: isTarget ? 0.004 : 0.0022, height: 1)), trail: SCNNode())
         craft.stem.geometry!.materials = [light(isTarget ? accent : NSColor(white: 0.42, alpha: 1), isTarget ? 0.8 : 0.5)]
         let foot = SCNNode(geometry: SCNCylinder(radius: isTarget ? 0.018 : 0.009, height: 0.002))
@@ -280,13 +284,15 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
     }
 
     /// Nose towards -z, one unit long.
-    private func airliner(_ color: NSColor) -> SCNNode {
+    private func model(_ look: Look) -> SCNNode {
+        let color = look.isTarget ? accent : look.isMilitary ? NSColor(srgbRed: 0.45, green: 0.90, blue: 0.55, alpha: 1) : NSColor(srgbRed: 0.90, green: 0.94, blue: 1, alpha: 1)
         let material = SCNMaterial()
         material.lightingModel = .blinn
         material.diffuse.contents = color
         material.specular.contents = NSColor(white: 0.5, alpha: 1)
         material.emission.contents = color
         material.emission.intensity = 0.35
+        // Drawn flat: x is right, y is forward and z is up.
         func shape(_ points: [(Double, Double)]) -> SCNNode {
             let path = NSBezierPath()
             path.move(to: NSPoint(x: points[0].0, y: points[0].1))
@@ -294,13 +300,41 @@ private let home = SIMD2(0.0, -0.36)  // looks a little low, which leaves room f
             path.close()
             return SCNNode(geometry: SCNShape(path: path, extrusionDepth: 0.02))
         }
-        let wing = [(0.0, 0.20), (0.50, -0.17), (0.50, -0.23), (0.0, -0.08)], tail = [(0.0, -0.33), (0.20, -0.47), (0.20, -0.51), (0.0, -0.45)]
-        let fin = shape([(0, -0.26), (0.2, -0.46), (0.2, -0.52), (0, -0.47)])
-        fin.eulerAngles.y = -.pi / 2
+        func pair(_ points: [(Double, Double)]) -> [SCNNode] { [shape(points), shape(points.map { (-$0.0, $0.1) })] }
+        func fin(_ points: [(Double, Double)], x: Double = 0) -> SCNNode {
+            let fin = shape(points)
+            fin.eulerAngles.y = -.pi / 2
+            fin.position.x = x
+            return fin
+        }
+        func tube(_ radius: Double, _ length: Double, y: Double) -> SCNNode {
+            let tube = SCNNode(geometry: SCNCapsule(capRadius: radius, height: length))
+            tube.position.y = y
+            return tube
+        }
+
+        var parts: [SCNNode]
+        if look.isHelicopter {
+            let blades = [-1.0, 1].map { turn in
+                let blade = SCNNode(geometry: SCNBox(width: 0.055, height: 1, length: 0.015, chamferRadius: 0))
+                blade.position = SCNVector3(0, 0.12, 0.17)
+                blade.eulerAngles.z = turn * .pi / 4
+                return blade
+            }
+            parts = [tube(0.13, 0.5, y: 0.14), tube(0.032, 0.55, y: -0.26), fin([(0, -0.38), (0.17, -0.5), (0.17, -0.56), (0, -0.52)])]
+                + pair([(0, -0.40), (0.15, -0.43), (0.15, -0.49), (0, -0.49)]) + blades
+        } else if look.isMilitary {
+            let tail = [(0.0, -0.18), (0.15, -0.36), (0.15, -0.43), (0.0, -0.40)]
+            parts = [tube(0.05, 0.8, y: 0.06), fin(tail, x: 0.11), fin(tail, x: -0.11)]
+                + pair([(0, 0.50), (0.06, 0.28), (0.12, 0.10), (0.46, -0.22), (0.46, -0.31), (0.17, -0.29), (0.24, -0.45), (0.22, -0.50), (0, -0.40)])
+        } else {
+            parts = [tube(0.048, 1, y: 0), fin([(0, -0.26), (0.2, -0.46), (0.2, -0.52), (0, -0.47)])]
+                + pair([(0, 0.20), (0.50, -0.17), (0.50, -0.23), (0, -0.08)]) + pair([(0, -0.33), (0.20, -0.47), (0.20, -0.51), (0, -0.45)])
+        }
+
         let frame = SCNNode()
         frame.eulerAngles.x = -.pi / 2
-        for part in [SCNNode(geometry: SCNCapsule(capRadius: 0.048, height: 1)), fin]
-            + [wing, tail].flatMap({ [shape($0), shape($0.map { (-$0.0, $0.1) })] }) {
+        for part in parts {
             part.geometry!.materials = [material]
             frame.addChildNode(part)
         }

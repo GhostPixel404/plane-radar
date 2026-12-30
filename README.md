@@ -5,6 +5,7 @@ A small Mac app that shows live planes around you on a 3D globe.
 <img src="screenshot.png" width="380" alt="Tacit Blue showing 25 planes around London Heathrow on a dotted blue globe, with the nearest one in orange">
 
 - Each plane floats at its real height (scaled) and points the way it is flying.
+- Helicopters and military aircraft have their own shapes, and military ones are green.
 - Click a plane to lock onto it. Press Esc or Unlock to follow the nearest one again.
 - Drag to turn and tilt the globe. Pinch on the trackpad to zoom. Pick a range of 10 to 100 nautical miles.
 - Switch between the 3D globe and a flat 2D map. A recenter button appears once you have moved the view.

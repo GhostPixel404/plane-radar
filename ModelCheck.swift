@@ -14,6 +14,11 @@ import CoreLocation
         assert(first.map(\.callsign) == ["UAE1", "A6-X"])  // no ground traffic, no missing positions
         assert(first[1].altitude == 500)
 
+        let kinds = try decodePlanes(Data(#"{"ac":[{"hex":"1","t":"A388","category":"A5","dbFlags":8},{"hex":"2","category":"A7"},{"hex":"3","t":"UH1","dbFlags":1},{"hex":"4","t":"C17","dbFlags":9},{"hex":"5","t":"TWR","dbFlags":1}]}"#
+            .replacingOccurrences(of: "{\"hex\"", with: "{\"dst\":1,\"dir\":0,\"hex\"").utf8), now: now, known: [])
+        assert(kinds.map(\.isHelicopter) == [false, true, true, false])
+        assert(kinds.map(\.isMilitary) == [false, false, true, true])  // only the lowest flag means military
+
         let later = first[0].position(at: now.addingTimeInterval(10))  // 360 kt east = 1 nm in 10 s
         assert(abs(later.x - 1) < 1e-9 && abs(later.y - 10) < 1e-9 && later.z == 8000)
 

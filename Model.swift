@@ -2,6 +2,7 @@ import CoreLocation
 
 struct Plane: Identifiable {
     let id, callsign, type: String
+    let isHelicopter, isMilitary: Bool
     let altitude: Double?  // feet
     let speed, track, climb: Double  // knots, degrees, feet per minute
     let x, y: Double  // nautical miles east and north of you, at fixTime
@@ -16,12 +17,21 @@ struct Plane: Identifiable {
     }
 }
 
+/// For the many helicopters that do not send their category.
+/// shortcut: common types only, add the code of any helicopter that shows up as a plane.
+private let helicopterTypes = Set("""
+    A109 A119 A129 A139 A149 A169 A189 ALO2 ALO3 AS32 AS3B AS50 AS55 AS65 B06 B06T B105 B212 B222 B230 B407 B412 B427 B429 B430 B47G B505 \
+    BK17 EC20 EC25 EC30 EC35 EC45 EC55 EC75 EH10 EN28 EN48 EXPL G2CA GAZL H160 H269 H46 H47 H500 H53 H53S H60 H64 HUCO KA27 KA32 KA50 KA52 \
+    KMAX LAMA LYNX MI2 MI24 MI26 MI28 MI8 NH90 PUMA R22 R44 R66 S269 S330 S61 S64 S76 S92 TIGR UH1 UH1Y W3
+    """.split(separator: " ").map(String.init))
+
 /// Turns an adsb.fi reply into airborne planes, extending the trails of planes already known.
 func decodePlanes(_ data: Data, now: Date, known: [Plane]) throws -> [Plane] {
     struct Reply: Decodable { let ac: [Aircraft] }
     struct Aircraft: Decodable {
         let hex: String
-        let flight, r, t: String?
+        let flight, r, t, category: String?
+        let dbFlags: Int?
         let alt_baro: Altitude?
         let alt_geom, gs, track, baro_rate, dst, dir, seen_pos: Double?
     }
@@ -35,7 +45,7 @@ func decodePlanes(_ data: Data, now: Date, known: [Plane]) throws -> [Plane] {
 
     let trails = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     return try JSONDecoder().decode(Reply.self, from: data).ac.compactMap { ac in
-        guard let distance = ac.dst, let direction = ac.dir else { return nil }
+        guard let distance = ac.dst, let direction = ac.dir, ac.t != "TWR" else { return nil }  // control towers broadcast too
         var altitude = ac.alt_geom
         switch ac.alt_baro {
         case .ground: return nil
@@ -46,7 +56,9 @@ func decodePlanes(_ data: Data, now: Date, known: [Plane]) throws -> [Plane] {
         let callsign = ac.flight?.trimmingCharacters(in: .whitespaces) ?? ""
         var plane = Plane(
             id: ac.hex, callsign: callsign.isEmpty ? ac.r ?? ac.hex.uppercased() : callsign,
-            type: ac.t ?? "----", altitude: altitude,
+            type: ac.t ?? "----",
+            isHelicopter: ac.category == "A7" || helicopterTypes.contains(ac.t ?? ""),
+            isMilitary: (ac.dbFlags ?? 0) & 1 == 1, altitude: altitude,
             speed: ac.gs ?? 0, track: ac.track ?? 0, climb: ac.baro_rate ?? 0,
             x: distance * sin(bearing), y: distance * cos(bearing),
             fixTime: now.addingTimeInterval(-(ac.seen_pos ?? 0)))
