@@ -1,3 +1,4 @@
+import CoreLocation
 import SceneKit
 import SwiftUI
 import UserNotifications
@@ -43,12 +44,40 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
+/// Reports where the Mac is. Without permission nothing arrives, and the saved place stays in use.
+final class Locator: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var found: (CLLocation) -> Void = { _ in }
+
+    func start(_ found: @escaping (CLLocation) -> Void) {
+        self.found = found
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.delegate = self
+        manager.requestWhenInUseAuthorization()
+        manager.startUpdatingLocation()
+    }
+
+    // So allowing it later in System Settings works without reopening the app.
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        manager.startUpdatingLocation()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        locations.last.map(found)
+    }
+}
+
 struct RadarScreen: View {
-    // London Heathrow. The README shows how to set your own place.
+    // The last known place. London Heathrow until the Mac is found, or you set it as the README shows.
     @AppStorage("lat") private var lat = 51.47
     @AppStorage("lon") private var lon = -0.45
     @AppStorage("range") private var range = 25
     @AppStorage("alerts") private var alerts = false
+    @State private var locator = Locator()
+    @State private var geocoder = CLGeocoder()
+    @State private var place: CLLocation?  // exact, so shown but never saved
+    @State private var city: String?
+    @State private var cityPlace: CLLocation?  // where the city was looked up
     @State private var watch = NearbyWatch()
     @State private var alertsBlocked = false
     @State private var stage = Stage(animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
@@ -92,11 +121,22 @@ struct RadarScreen: View {
             }
             .padding(.trailing, 16).padding(.top, 9)
         }
+        .overlay(alignment: .topLeading) { whereabouts }
         .background(LinearGradient(colors: [Color(red: 0.035, green: 0.045, blue: 0.085), night], startPoint: .top, endPoint: .center))
         .ignoresSafeArea()
         .onChange(of: range) { refresh(0.6) }
         .onChange(of: flat, initial: true) { recenter() }
         .task { await poll() }
+        .task {
+            locator.start { place in
+                self.place = place
+                Task { await nameCity(at: place) }
+                guard hasMoved(from: CLLocation(latitude: lat, longitude: lon), to: place) else { return }
+                // About 1 km is close enough, and adsb.fi never learns the exact spot.
+                lat = (place.coordinate.latitude * 100).rounded() / 100
+                lon = (place.coordinate.longitude * 100).rounded() / 100
+            }
+        }
         .task(id: alerts) { await keepAlerting() }
         .alert("Notifications are off for Plane Radar", isPresented: $alertsBlocked) {
             Button("Open Settings") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
@@ -115,13 +155,16 @@ struct RadarScreen: View {
     // MARK: Data
 
     private func poll() async {
+        var center: [Double] = []
         while !Task.isCancelled {
             do {
-                let url = URL(string: "https://opendata.adsb.fi/api/v3/lat/\(lat)/lon/\(lon)/dist/100")!
+                let here = [lat, lon]
+                let url = URL(string: "https://opendata.adsb.fi/api/v3/lat/\(here[0])/lon/\(here[1])/dist/100")!
                 let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                planes = try decodePlanes(data, now: .now, known: planes)
+                planes = try decodePlanes(data, now: .now, known: here == center ? planes : [])  // trails are relative to you
+                center = here
                 online = true
                 stage.ping()
                 if alerts, let message = announcement(for: watch.arrivals(in: planes, at: .now)) { Notifier.shared.post(message) }
@@ -145,6 +188,15 @@ struct RadarScreen: View {
         let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching for nearby planes")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+
+    /// Asks Apple for the city at the start and after each real move, since lookups are limited.
+    private func nameCity(at place: CLLocation) async {
+        if geocoder.isGeocoding { return }
+        if let cityPlace, !hasMoved(from: cityPlace, to: place) { return }
+        let found = try? await geocoder.reverseGeocodeLocation(place).first
+        city = found?.locality ?? found?.administrativeArea
+        cityPlace = found == nil ? nil : place  // failed, so the next update tries again
     }
 
     private func refresh(_ duration: Double) {
@@ -215,6 +267,21 @@ struct RadarScreen: View {
         }
         .font(.system(size: 11, weight: .medium)).monospacedDigit()
         .foregroundStyle(.white.opacity(0.7))
+    }
+
+    @ViewBuilder private var whereabouts: some View {
+        if let place {
+            VStack(alignment: .leading, spacing: 2) {
+                if let city { Text(city).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white) }
+                Text(coordinates(place.coordinate)).font(.system(size: 10, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .lineLimit(1).frame(maxWidth: 170, alignment: .leading)
+            .shadow(color: night, radius: 1.5).shadow(color: night, radius: 3)  // readable when a plane passes behind
+            .padding(.leading, 18).padding(.top, 37)  // below the window buttons
+            .accessibilityElement(children: .combine)
+            .allowsHitTesting(false)
+        }
     }
 
     private var viewButtons: some View {

@@ -1,4 +1,4 @@
-import Foundation
+import CoreLocation
 
 struct Plane: Identifiable {
     let id, callsign, type: String
@@ -55,6 +55,16 @@ func decodePlanes(_ data: Data, now: Date, known: [Plane]) throws -> [Plane] {
         }
         return plane
     }
+}
+
+/// Ignores small shifts and rough fixes, because every move restarts the trails.
+func hasMoved(from old: CLLocation, to new: CLLocation) -> Bool {
+    new.horizontalAccuracy >= 0 && new.distance(from: old) > max(2000, new.horizontalAccuracy)
+}
+
+/// Four decimals is about 11 m, as fine as a Mac can tell.
+func coordinates(_ spot: CLLocationCoordinate2D) -> String {
+    String(format: "%.4f° %@, %.4f° %@", abs(spot.latitude), spot.latitude < 0 ? "S" : "N", abs(spot.longitude), spot.longitude < 0 ? "W" : "E")
 }
 
 /// Decides which planes to announce: each one once, until it has been gone for half an hour.

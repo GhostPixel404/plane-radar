@@ -1,4 +1,4 @@
-import Foundation
+import CoreLocation
 
 @main struct ModelCheck {
     static func main() throws {
@@ -31,6 +31,17 @@ import Foundation
         assert(announcement(for: []) == nil)
         assert(announcement(for: [first[0]])! == ("UAE1 is nearby", "A388, \(8000.formatted()) ft, 18.5 km away"))
         assert(announcement(for: first)! == ("2 planes nearby", "UAE1, A6-X"))
+
+        func place(_ lat: Double, accuracy: Double) -> CLLocation {
+            CLLocation(coordinate: .init(latitude: lat, longitude: 0), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 0, timestamp: now)
+        }
+        let saved = place(51, accuracy: 0)  // 0.01 degrees is 1.1 km
+        assert(!hasMoved(from: saved, to: place(51.01, accuracy: 50)))
+        assert(hasMoved(from: saved, to: place(51.03, accuracy: 50)))
+        assert(!hasMoved(from: saved, to: place(51.03, accuracy: 5000)))  // too rough to tell
+        assert(!hasMoved(from: saved, to: place(52, accuracy: -1)))  // invalid
+        assert(coordinates(.init(latitude: 40.64131, longitude: -73.77809)) == "40.6413° N, 73.7781° W")
+        assert(coordinates(.init(latitude: -33.9399, longitude: 151.1753)) == "33.9399° S, 151.1753° E")
         print("checks ok")
     }
 }
