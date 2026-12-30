@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key><string>local.planeradar</string>
-	<key>CFBundleName</key><string>Plane Radar</string>
-	<key>CFBundleExecutable</key><string>PlaneRadar</string>
+	<key>CFBundleName</key><string>Tacit Blue</string>
+	<key>CFBundleExecutable</key><string>TacitBlue</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
-	<key>NSLocationUsageDescription</key><string>Plane Radar shows the planes around you.</string>
+	<key>NSLocationUsageDescription</key><string>Tacit Blue shows the planes around you.</string>
 	<key>LSMinimumSystemVersion</key><string>15.0</string>
 </dict>
 </plist>

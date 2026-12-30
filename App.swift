@@ -5,9 +5,9 @@ import UserNotifications
 
 private let night = Color(red: 0.016, green: 0.020, blue: 0.036)
 
-@main struct PlaneRadarApp: App {
+@main struct TacitBlueApp: App {
     var body: some Scene {
-        Window("Plane Radar", id: "radar") {
+        Window("Tacit Blue", id: "radar") {
             RadarScreen().frame(minWidth: 300, maxWidth: .infinity, minHeight: 370, maxHeight: .infinity)
                 .preferredColorScheme(.dark)
         }
@@ -138,7 +138,7 @@ struct RadarScreen: View {
             }
         }
         .task(id: alerts) { await keepAlerting() }
-        .alert("Notifications are off for Plane Radar", isPresented: $alertsBlocked) {
+        .alert("Notifications are off for Tacit Blue", isPresented: $alertsBlocked) {
             Button("Open Settings") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) }
             Button("Cancel", role: .cancel) {}
         } message: {

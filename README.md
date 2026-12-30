@@ -1,8 +1,8 @@
-# Plane Radar
+# Tacit Blue
 
 A small Mac app that shows live planes around you on a 3D globe.
 
-<img src="screenshot.png" width="380" alt="Plane Radar showing 25 planes around London Heathrow on a dotted blue globe, with the nearest one in orange">
+<img src="screenshot.png" width="380" alt="Tacit Blue showing 25 planes around London Heathrow on a dotted blue globe, with the nearest one in orange">
 
 - Each plane floats at its real height (scaled) and points the way it is flying.
 - Click a plane to lock onto it. Press Esc or Unlock to follow the nearest one again.
@@ -17,13 +17,13 @@ A small Mac app that shows live planes around you on a 3D globe.
 You need macOS 15 or later and Apple's command line tools (`xcode-select --install`). There is nothing else to install.
 
 ```bash
-git clone https://github.com/GhostPixel404/plane-radar.git
-cd plane-radar
+git clone https://github.com/GhostPixel404/tacit-blue.git
+cd tacit-blue
 ./build.sh
-open "../Plane Radar.app"
+open "../Tacit Blue.app"
 ```
 
-The app is created next to the `plane-radar` folder.
+The app is created next to the `tacit-blue` folder.
 
 ## Your location
 
